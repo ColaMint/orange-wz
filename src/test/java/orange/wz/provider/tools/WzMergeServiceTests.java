@@ -43,8 +43,8 @@ class WzMergeServiceTests {
         WzFile newFile = newFile("Next.wz");
         WzImage oldImage = image("A.img", oldFile);
         WzImage newImage = image("A.img", newFile);
-        WzListProperty oldList = new WzListProperty("info", oldImage, oldImage);
-        WzListProperty newList = new WzListProperty("info", newImage, newImage);
+        WzListProperty oldList = new WzListProperty("data", oldImage, oldImage);
+        WzListProperty newList = new WzListProperty("data", newImage, newImage);
         oldImage.addChild(oldList);
         newImage.addChild(newList);
         oldList.addChild(new WzIntProperty("same", 1, oldList, oldImage));
@@ -53,7 +53,7 @@ class WzMergeServiceTests {
 
         List<WzMergeService.Candidate> candidates = service.compare(oldFile, newFile);
 
-        assertEquals(Set.of("/A.img/info/same", "/A.img/info/added"), candidates.stream()
+        assertEquals(Set.of("/A.img/data/same", "/A.img/data/added"), candidates.stream()
                 .map(WzMergeService.Candidate::path)
                 .collect(Collectors.toSet()));
         WzMergeService.Candidate updated = candidates.stream()
@@ -65,8 +65,40 @@ class WzMergeServiceTests {
         assertEquals("Int: 2", updated.newContent());
 
         service.apply(oldFile, List.of(updated));
-        WzListProperty mergedList = (WzListProperty) oldImage.getChild("info");
+        WzListProperty mergedList = (WzListProperty) oldImage.getChild("data");
         assertEquals(2, ((WzIntProperty) mergedList.getChild("same")).getValue());
+    }
+
+    @Test
+    void nodeContainingInfoIsReplacedAsAWholeWhenItsSubtreeChanges() {
+        WzFile oldFile = newFile("Base.wz");
+        WzFile newFile = newFile("Next.wz");
+        WzImage oldImage = image("A.img", oldFile);
+        WzImage newImage = image("A.img", newFile);
+        WzListProperty oldItem = new WzListProperty("1000", oldImage, oldImage);
+        WzListProperty newItem = new WzListProperty("1000", newImage, newImage);
+        WzListProperty oldInfo = new WzListProperty("info", oldItem, oldImage);
+        WzListProperty newInfo = new WzListProperty("info", newItem, newImage);
+        oldImage.addChild(oldItem);
+        newImage.addChild(newItem);
+        oldItem.addChild(oldInfo);
+        newItem.addChild(newInfo);
+        oldInfo.addChild(new WzIntProperty("price", 1, oldInfo, oldImage));
+        oldInfo.addChild(new WzIntProperty("obsolete", 1, oldInfo, oldImage));
+        newInfo.addChild(new WzIntProperty("price", 2, newInfo, newImage));
+
+        List<WzMergeService.Candidate> candidates = service.compare(oldFile, newFile);
+
+        assertEquals(1, candidates.size());
+        WzMergeService.Candidate candidate = candidates.getFirst();
+        assertEquals("/A.img/1000", candidate.path());
+        assertEquals(WzMergeService.Action.UPDATE, candidate.action());
+
+        service.apply(oldFile, candidates);
+        WzListProperty mergedItem = (WzListProperty) oldImage.getChild("1000");
+        WzListProperty mergedInfo = (WzListProperty) mergedItem.getChild("info");
+        assertEquals(2, ((WzIntProperty) mergedInfo.getChild("price")).getValue());
+        assertNull(mergedInfo.getChild("obsolete"));
     }
 
     @Test

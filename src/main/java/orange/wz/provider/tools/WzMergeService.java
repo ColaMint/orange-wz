@@ -80,6 +80,12 @@ public final class WzMergeService {
                 result.add(candidate(path, newChild, oldParent, oldChild, Action.REPLACE));
                 continue;
             }
+            if (hasInfoChild(oldChild) || hasInfoChild(newChild)) {
+                if (!subtreeEquals(oldChild, newChild)) {
+                    result.add(candidate(path, newChild, oldParent, oldChild, Action.UPDATE));
+                }
+                continue;
+            }
             if (!contentEquals(oldChild, newChild)) {
                 result.add(candidate(path, newChild, oldParent, oldChild, Action.UPDATE));
                 continue;
@@ -88,6 +94,42 @@ public final class WzMergeService {
                 compareChildren(oldChild, newChild, path, result);
             }
         }
+    }
+
+    private boolean hasInfoChild(WzObject object) {
+        return canHaveChildren(object) && childrenOf(object).stream()
+                .anyMatch(child -> child.getName().equalsIgnoreCase("info"));
+    }
+
+    private boolean subtreeEquals(WzObject oldObject, WzObject newObject) {
+        if (oldObject.getType() != newObject.getType() || !contentEquals(oldObject, newObject)) {
+            return false;
+        }
+
+        List<WzObject> oldChildren = childrenOf(oldObject);
+        List<WzObject> newChildren = childrenOf(newObject);
+        if (oldChildren.size() != newChildren.size()) {
+            return false;
+        }
+
+        boolean[] matched = new boolean[oldChildren.size()];
+        for (WzObject newChild : newChildren) {
+            int matchIndex = -1;
+            for (int i = 0; i < oldChildren.size(); i++) {
+                WzObject oldChild = oldChildren.get(i);
+                if (!matched[i]
+                        && oldChild.getName().equalsIgnoreCase(newChild.getName())
+                        && oldChild.getType() == newChild.getType()) {
+                    matchIndex = i;
+                    break;
+                }
+            }
+            if (matchIndex < 0 || !subtreeEquals(oldChildren.get(matchIndex), newChild)) {
+                return false;
+            }
+            matched[matchIndex] = true;
+        }
+        return true;
     }
 
     private Candidate candidate(String path, WzObject source, WzObject targetParent,

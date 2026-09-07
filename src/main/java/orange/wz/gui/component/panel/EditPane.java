@@ -1681,7 +1681,7 @@ public final class EditPane extends JSplitPane {
         TreePath[] selectedPaths = tree.getSelectionPaths();
         if (selectedPaths == null) return;
 
-        File folder = FileDialog.chooseOpenFolder(MainFrame.i18n.get("test.temp0005"));
+        File folder = FileDialog.chooseExportFolder(MainFrame.i18n.get("test.temp0005"));
         if (folder == null) {
             log.info(MainFrame.i18n.get("test.temp0006"));
             return;

@@ -12,6 +12,8 @@ import java.util.Locale;
 import java.util.prefs.Preferences;
 
 public class FileDialog {
+    private static final String LAST_LOCATION = "last";
+    private static final String LAST_EXPORT_DIRECTORY = "lastExportDirectory";
     private static final Preferences prefs = Preferences.userNodeForPackage(FileDialog.class);
 
     /**
@@ -32,7 +34,7 @@ public class FileDialog {
         chooser.setMultiSelectionEnabled(allowMulti);
 
         // 恢复上次目录
-        String lastDir = prefs.get("last", null);
+        String lastDir = prefs.get(LAST_LOCATION, null);
         if (lastDir != null) {
             chooser.setCurrentDirectory(new File(lastDir));
         }
@@ -52,7 +54,7 @@ public class FileDialog {
         }
 
         if (!result.isEmpty()) {
-            prefs.put("last", result.getFirst().toString());
+            prefs.put(LAST_LOCATION, result.getFirst().toString());
         }
 
         return result;
@@ -67,6 +69,11 @@ public class FileDialog {
      * @return 用户选择的文件夹列表，取消选择返回空列表
      */
     public static List<File> chooseOpenFolders(Component parent, String title, boolean allowMulti) {
+        return chooseOpenFolders(parent, title, allowMulti, LAST_LOCATION);
+    }
+
+    private static List<File> chooseOpenFolders(Component parent, String title, boolean allowMulti,
+                                                String preferenceKey) {
         List<File> result = new ArrayList<>();
 
         SystemFileChooser chooser = new SystemFileChooser();
@@ -75,7 +82,7 @@ public class FileDialog {
         chooser.setMultiSelectionEnabled(allowMulti);
 
         // 恢复上次目录
-        String lastDir = prefs.get("last", null);
+        String lastDir = prefs.get(preferenceKey, null);
         if (lastDir != null) {
             chooser.setCurrentDirectory(new File(lastDir));
         }
@@ -88,7 +95,7 @@ public class FileDialog {
         }
 
         if (!result.isEmpty()) {
-            prefs.put("last", result.getFirst().toString());
+            prefs.put(preferenceKey, result.getFirst().toString());
         }
 
         return result;
@@ -106,6 +113,20 @@ public class FileDialog {
         List<File> selected = chooseOpenFolders(null, title, false);
         if (selected.isEmpty()) return null;
         return selected.getFirst();
+    }
+
+    public static File chooseExportFolder(String title) {
+        List<File> selected = chooseOpenFolders(null, title, false, LAST_EXPORT_DIRECTORY);
+        if (selected.isEmpty()) return null;
+        return selected.getFirst();
+    }
+
+    public static File getLastExportFolder() {
+        String path = prefs.get(LAST_EXPORT_DIRECTORY, null);
+        if (path == null) return null;
+
+        File folder = new File(path);
+        return folder.isDirectory() ? folder : null;
     }
 
     public static File chooseOpenFile(String[] filters) {

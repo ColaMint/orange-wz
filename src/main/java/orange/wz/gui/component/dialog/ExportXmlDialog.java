@@ -28,11 +28,15 @@ public final class ExportXmlDialog extends BaseDialog<ExportXmlData> {
         JButton selectBtn = new JButton(MainFrame.i18n.get("test.temp0092"));
         selectBtn.setSelected(false);
         selectBtn.addActionListener(e -> {
-            File folder = FileDialog.chooseOpenFolder(MainFrame.i18n.get("test.temp0093"));
+            File folder = FileDialog.chooseExportFolder(MainFrame.i18n.get("test.temp0093"));
             if (folder == null) return;
 
             pathField.setText(folder.getAbsolutePath());
         });
+        File lastExportFolder = FileDialog.getLastExportFolder();
+        if (lastExportFolder != null) {
+            pathField.setText(lastExportFolder.getAbsolutePath());
+        }
         pathField.setEditable(false);
 
         addRow(MainFrame.i18n.get("test.temp0094"), indentField);
