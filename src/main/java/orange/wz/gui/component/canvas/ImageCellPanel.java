@@ -12,24 +12,26 @@ import javax.imageio.ImageIO;
 import javax.swing.*;
 import javax.swing.tree.DefaultMutableTreeNode;
 import java.awt.*;
-import java.awt.event.ActionEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.List;
 
 @Slf4j
 public final class ImageCellPanel extends JPanel {
 
-    private static ImageCellPanel selected;
 
     private final ImageGridPanel imageGridPanel;
     private final CanvasUtilData data;
     private boolean isSelected;
+    private BufferedImage thumbnail;
+    private boolean loaded;
+    private boolean enlargeImages = true;
+    private PreviewBackground previewBackground = PreviewBackground.BLACK;
+    private Runnable selectionAction = () -> {};
+
 
     public ImageCellPanel(CanvasUtilData data, DefaultMutableTreeNode node, EditPane editPane, ImageGridPanel imageGridPanel) {
         this.data = data;
@@ -89,15 +91,26 @@ public final class ImageCellPanel extends JPanel {
             File file = FileDialog.chooseSaveFile(null, MainFrame.i18n.get("save") + " " + fileName, preFile, new String[]{"png"});
             if (file == null) return;
 
-            try (FileOutputStream fos = new FileOutputStream(file)) {
+            saveBtn.setEnabled(false);
+            new SwingWorker<Void, Void>() {
+                @Override
+                protected Void doInBackground() throws IOException {
+                    BufferedImage image = data.getImage();
+                    if (image == null) throw new IOException("图片没有像素数据");
+                    if (!ImageIO.write(image, "PNG", file)) throw new IOException("PNG 编码失败");
+                    return null;
+                }
 
-                ByteArrayOutputStream stream = new ByteArrayOutputStream();
-                ImageIO.write(data.getImage(), "PNG", stream);
-                byte[] imageBytes = stream.toByteArray();
-                fos.write(imageBytes);
-            } catch (IOException ex) {
-                log.error(MainFrame.i18n.get("test.temp0061", ex.getMessage()));
-            }
+                @Override
+                protected void done() {
+                    saveBtn.setEnabled(true);
+                    try { get(); }
+                    catch (Exception ex) {
+                        log.error("图片保存失败: {}", data.getPath(), ex);
+                        JMessageUtil.error(MainFrame.i18n.get("sniffer.failed"));
+                    }
+                }
+            }.execute();
         });
 
         addMouseListener(new MouseAdapter() {
@@ -121,7 +134,7 @@ public final class ImageCellPanel extends JPanel {
             public void mouseClicked(MouseEvent e) {
                 // 单击选中
                 if (e.getClickCount() == 1) {
-                    select();
+                    selectionAction.run();
                 }
                 // 双击放大
                 else if (e.getClickCount() == 2) {
@@ -145,16 +158,28 @@ public final class ImageCellPanel extends JPanel {
         });
     }
 
-    private void select() {
-        if (selected != null) {
-            selected.isSelected = false;
-            selected.setBorder(BorderFactory.createLineBorder(Color.GRAY, 1));
-            selected.repaint();
-        }
+    public void setSelectionAction(Runnable action) { selectionAction = action; }
 
-        selected = this;
-        isSelected = true;
-        setBorder(BorderFactory.createLineBorder(Color.CYAN, 2));
+    public void setSelected(boolean selected) {
+        isSelected = selected;
+        setBorder(BorderFactory.createLineBorder(selected ? Color.CYAN : Color.GRAY, selected ? 2 : 1));
+    }
+
+    public void setPreviewBackground(PreviewBackground background) {
+        previewBackground = background;
+        repaint();
+    }
+
+    public void setEnlargeImages(boolean enlarge) {
+        enlargeImages = enlarge;
+        repaint();
+    }
+
+    public boolean isThumbnailLoaded() { return loaded; }
+
+    public void setThumbnail(BufferedImage image) {
+        thumbnail = image;
+        loaded = true;
         repaint();
     }
 
@@ -169,9 +194,14 @@ public final class ImageCellPanel extends JPanel {
     @Override
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
+        previewBackground.paint(g, getWidth(), getHeight());
 
-        BufferedImage image = data.getImage();
-        if (image == null) return;
+        BufferedImage image = thumbnail;
+        if (image == null) {
+            g.setColor(previewBackground.textColor());
+            g.drawString(MainFrame.i18n.get(loaded ? "sniffer.thumbnail_failed" : "sniffer.loading"), 15, 90);
+            return;
+        }
 
         // 抗锯齿
         Graphics2D g2 = (Graphics2D) g.create();
@@ -185,19 +215,18 @@ public final class ImageCellPanel extends JPanel {
         int panelW = getWidth();
         int panelH = getHeight();
 
-        int imgW = image.getWidth();
-        int imgH = image.getHeight();
+        int imgW = Math.max(1, data.getWidth());
+        int imgH = Math.max(1, data.getHeight());
 
         double fitScale = Math.min(
-                panelW / (double) imgW,
-                panelH / (double) imgH
+                Math.max(1, panelW - 4) / (double) imgW,
+                Math.max(1, panelH - 4) / (double) imgH
         );
 
-        // 只缩小，不放大
-        double scale = Math.min(1.0, fitScale);
+        double scale = enlargeImages ? fitScale : Math.min(1.0, fitScale);
 
-        int drawW = (int) (imgW * scale);
-        int drawH = (int) (imgH * scale);
+        int drawW = Math.max(1, (int) (imgW * scale));
+        int drawH = Math.max(1, (int) (imgH * scale));
 
         int x = (panelW - drawW) / 2;
         int y = (panelH - drawH) / 2;
@@ -216,20 +245,45 @@ public final class ImageCellPanel extends JPanel {
         dialog.setSize(800, 600);
         dialog.setLocationRelativeTo(imageGridPanel);
 
-        PreviewImagePanel panel = new PreviewImagePanel(data.getImage());
-        JScrollPane scrollPane = new JScrollPane(panel);
-        dialog.setContentPane(scrollPane);
-
-        // 绑定 ESC
-        KeyStroke esc = KeyStroke.getKeyStroke("ESCAPE");
-        panel.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(esc, "ESCAPE");
-        panel.getActionMap().put("ESCAPE", new AbstractAction() {
+        dialog.add(new JLabel(MainFrame.i18n.get("sniffer.loading"), SwingConstants.CENTER));
+        dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        dialog.getRootPane().registerKeyboardAction(e -> dialog.dispose(), KeyStroke.getKeyStroke("ESCAPE"),
+                JComponent.WHEN_IN_FOCUSED_WINDOW);
+        SwingWorker<BufferedImage, Void> worker = new SwingWorker<>() {
             @Override
-            public void actionPerformed(ActionEvent e) {
-                dialog.dispose();
-            }
-        });
+            protected BufferedImage doInBackground() { return data.getImage(); }
 
+            @Override
+            protected void done() {
+                if (!dialog.isDisplayable() || isCancelled()) return;
+                try {
+                    BufferedImage image = get();
+                    if (image == null) throw new IllegalStateException("图片没有像素数据");
+                    PreviewImagePanel preview = new PreviewImagePanel(image);
+                    preview.setPreviewBackground(imageGridPanel.getPreviewBackground());
+                    JComboBox<PreviewBackground> background = new JComboBox<>(PreviewBackground.values());
+                    background.setSelectedItem(imageGridPanel.getPreviewBackground());
+                    background.addActionListener(e -> preview.setPreviewBackground((PreviewBackground) background.getSelectedItem()));
+                    JPanel options = new JPanel(new FlowLayout(FlowLayout.LEFT));
+                    options.add(new JLabel(MainFrame.i18n.get("sniffer.background")));
+                    options.add(background);
+                    JPanel content = new JPanel(new BorderLayout());
+                    content.add(options, BorderLayout.NORTH);
+                    content.add(new JScrollPane(preview), BorderLayout.CENTER);
+                    dialog.setContentPane(content);
+                    dialog.revalidate();
+                } catch (Exception e) {
+                    log.warn("图片预览失败: {}", data.getPath(), e);
+                    dialog.setContentPane(new JLabel(MainFrame.i18n.get("sniffer.thumbnail_failed"), SwingConstants.CENTER));
+                    dialog.revalidate();
+                }
+            }
+        };
+        dialog.addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override
+            public void windowClosed(java.awt.event.WindowEvent e) { worker.cancel(true); }
+        });
+        worker.execute();
         dialog.setVisible(true);
     }
 }

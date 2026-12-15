@@ -11,6 +11,7 @@ public final class PreviewImagePanel extends JPanel {
     private final BufferedImage image;
 
     private double scale = 1.0;
+    private PreviewBackground previewBackground = PreviewBackground.BLACK;
 
     private static final double SCALE_STEP = 1.1;
     private static final double MIN_SCALE = 0.1;
@@ -29,9 +30,15 @@ public final class PreviewImagePanel extends JPanel {
         addMouseWheelListener(new ZoomHandler());
     }
 
+    public void setPreviewBackground(PreviewBackground background) {
+        previewBackground = background;
+        repaint();
+    }
+
     @Override
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
+        previewBackground.paint(g, getWidth(), getHeight());
 
         Graphics2D g2 = (Graphics2D) g.create();
 

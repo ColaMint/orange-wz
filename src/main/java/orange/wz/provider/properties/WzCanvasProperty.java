@@ -45,6 +45,10 @@ public class WzCanvasProperty extends WzExtended {
         return png.getImage(saveInMem);
     }
 
+    public WzPngProperty snapshotPng() {
+        return png.snapshotForDecoding();
+    }
+
     public void initPngProperty(String name, WzObject parent, WzImage wzImage) {
         png = new WzPngProperty(name, parent, wzImage);
     }

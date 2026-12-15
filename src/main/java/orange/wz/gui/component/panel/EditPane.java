@@ -2768,37 +2768,75 @@ public final class EditPane extends JSplitPane {
 
         DefaultMutableTreeNode node = (DefaultMutableTreeNode) selectedPaths[0].getLastPathComponent();
         WzObject wzObject = (WzObject) node.getUserObject();
-        List<? extends WzObject> children;
-        List<CanvasUtilData> data = new ArrayList<>();
+        JDialog dialog = new JDialog(MainFrame.getInstance(), MainFrame.i18n.get("canvas_wall"), true);
+        JLabel status = new JLabel(MainFrame.i18n.get("sniffer.scanning"));
+        JProgressBar progress = new JProgressBar();
+        progress.setIndeterminate(true);
+        JButton cancel = new JButton(MainFrame.i18n.get("sniffer.cancel"));
+        JPanel content = new JPanel(new BorderLayout(10, 10));
+        content.setBorder(BorderFactory.createEmptyBorder(15, 15, 15, 15));
+        content.add(status, BorderLayout.NORTH);
+        content.add(progress, BorderLayout.CENTER);
+        content.add(cancel, BorderLayout.SOUTH);
+        dialog.setContentPane(content);
+        dialog.setSize(580, 150);
+        dialog.setLocationRelativeTo(this);
+        dialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
 
-        switch (wzObject) {
-            case WzDirectory wzDir -> {
-                if (wzDir.getWzFile().parse()) {
-                    children = wzDir.getChildren();
-                } else {
-                    MainFrame.getInstance().setStatusTextWithErrLog(MainFrame.i18n.get("error.parse", wzDir.getName(), wzDir.getWzFile().getStatus().getMessage()));
-                    return;
+        SwingWorker<List<CanvasUtilData>, CanvasUtil.ScanProgress> worker = new SwingWorker<>() {
+            private long lastUpdate;
+
+            @Override
+            protected List<CanvasUtilData> doInBackground() {
+                List<CanvasUtilData> data = new ArrayList<>();
+                CanvasUtil.search(data, List.of(wzObject), value -> {
+                    long now = System.nanoTime();
+                    if (now - lastUpdate >= 100_000_000L) {
+                        lastUpdate = now;
+                        publish(value);
+                    }
+                }, this::isCancelled);
+                return data;
+            }
+
+            @Override
+            protected void process(List<CanvasUtil.ScanProgress> values) {
+                CanvasUtil.ScanProgress value = values.getLast();
+                status.setText(MainFrame.i18n.get("sniffer.progress", value.visited(), value.found()));
+                status.setToolTipText(value.path());
+            }
+
+            @Override
+            protected void done() {
+                dialog.dispose();
+                if (isCancelled()) return;
+                try {
+                    List<CanvasUtilData> data = get();
+                    if (data.isEmpty()) {
+                        JMessageUtil.info(MainFrame.i18n.get("test.temp0125"));
+                        return;
+                    }
+                    CanvasWall wall = new CanvasWall(data, wzObject.getPath(), node, EditPane.this);
+                    wall.setVisible(true);
+                } catch (Exception e) {
+                    log.error("图片嗅探失败", e);
+                    JMessageUtil.error(MainFrame.i18n.get("sniffer.failed"));
                 }
             }
-            case WzImage wzImage -> {
-                if (wzImage.parse()) {
-                    children = wzImage.getChildren();
-                } else {
-                    MainFrame.getInstance().setStatusTextWithErrLog(MainFrame.i18n.get("error.parse", wzImage.getName(), wzImage.getStatus().getMessage()));
-                    return;
-                }
-            }
-            case WzImageProperty prop when prop.isListProperty() -> children = prop.getChildren();
-            default -> {
-                MainFrame.getInstance().setStatusTextWithErrLog(MainFrame.i18n.get("error.not_supported_type", wzObject.getClass().getSimpleName()));
-                return;
-            }
-        }
-
-        CanvasUtil.search(data, children);
-
-        CanvasWall canvasWall = new CanvasWall(data, wzObject.getPath(), node, this);
-        canvasWall.setVisible(true);
+        };
+        Runnable stop = () -> {
+            worker.cancel(true);
+            dialog.dispose();
+        };
+        cancel.addActionListener(e -> stop.run());
+        dialog.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) { stop.run(); }
+        });
+        dialog.getRootPane().registerKeyboardAction(e -> stop.run(), KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+                JComponent.WHEN_IN_FOCUSED_WINDOW);
+        worker.execute();
+        dialog.setVisible(true);
     }
 
     // 批量缩放图片 ------------------------------------------------------------------------------------------------------

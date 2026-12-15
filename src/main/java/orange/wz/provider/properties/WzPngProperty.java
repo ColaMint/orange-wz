@@ -14,7 +14,9 @@ import java.awt.image.ColorModel;
 import java.awt.image.WritableRaster;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
 
@@ -79,7 +81,8 @@ public class WzPngProperty extends WzImageProperty {
             log.warn("{} 没有图像数据", getPath());
             return;
         }
-        byte[] rawBytes = decompress(compressedBytes);
+        DecodedPixels decoded = decodePixels(compressedBytes);
+        byte[] rawBytes = decoded.bytes();
         if (rawBytes.length == 0) {
             throw new RuntimeException("rawBytes 是空的");
         }
@@ -88,11 +91,11 @@ public class WzPngProperty extends WzImageProperty {
         int[] argb32 = new int[width * height];
         int imageType = ImgTool.getBufferImageType(format);
         BufferedImage img = new BufferedImage(width, height, imageType);
-        int actualScale = getActualScale();
+        int actualScale = decoded.actualScale();
 
         switch (format) {
             case WzPngFormat.ARGB4444:
-                if (getActualScale() == 1) {
+                if (actualScale == 1) {
                     for (int i = 0; rawBytesReader.hasRemaining(); i++) {
                         argb32[i] = ImgTool.Argb32.fromArgb4444(rawBytesReader.getShort());
                     }
@@ -133,7 +136,7 @@ public class WzPngProperty extends WzImageProperty {
                 img.setRGB(0, 0, width, height, argb32, 0, width);
                 break;
             case WzPngFormat.RGB565:
-                if (getActualScale() == 1) {
+                if (actualScale == 1) {
                     // UI.wz/Logo.img v95
                     for (int i = 0; rawBytesReader.hasRemaining(); i++) {
                         argb32[i] = ImgTool.Argb32.fromRgb565(rawBytesReader.getShort());
@@ -198,6 +201,19 @@ public class WzPngProperty extends WzImageProperty {
         return image;
     }
 
+    /** Copy compressed pixels and metadata so a background decoder never moves the source reader. */
+    public WzPngProperty snapshotForDecoding() {
+        BinaryReader reader = new BinaryReader(wzImage.getReader().getWzMutableKey());
+        WzImage image = new WzImage(wzImage.getName(), wzImage.getParent(), reader);
+        WzPngProperty snapshot = new WzPngProperty(name, parent, image);
+        snapshot.width = width;
+        snapshot.height = height;
+        snapshot.format = format;
+        snapshot.scale = scale;
+        snapshot.compressedBytes = getCompressedBytes(false);
+        return snapshot;
+    }
+
     public byte[] getImageBytes(boolean saveInMem) {
         BufferedImage image = getImage(saveInMem);
         if (image == null) return null;
@@ -243,24 +259,58 @@ public class WzPngProperty extends WzImageProperty {
         return zlib;
     }
 
-    private byte[] decompress(byte[] compressedBytes) {
-        WzMutableKey wzMutableKey = wzImage.getReader().getWzMutableKey();
-        int size = ImgTool.getRawByteSize(format, getActualScale(), width, height);
-        byte[] rawBytes = new byte[size]; // decompress byte
-        // 使用 try-with-resources 确保资源正确关闭
-        try (InflaterInputStream zlib = createZlibStream(compressedBytes, wzMutableKey)) {
-            // zlib.read(decBuf, 0, uncompressedSize); 可能一次读不完全部数据，要循环确认，所以有了这个方法
-            int totalRead = 0;
-            int bytesRead;
-            while (totalRead < size && (bytesRead = zlib.read(rawBytes, totalRead, size - totalRead)) != -1) {
-                totalRead += bytesRead;
-            }
+    private record DecodedPixels(byte[] bytes, int actualScale) {}
 
-            return rawBytes;
-        } catch (Exception e) {
-            log.error(getPath());
-            throw new RuntimeException(e);
+    private byte[] decompress(byte[] compressedBytes) {
+        return decodePixels(compressedBytes).bytes();
+    }
+
+    private DecodedPixels decodePixels(byte[] compressedBytes) {
+        int fullSize = ImgTool.getRawByteSize(format, 1, width, height);
+        if (scale == 0) {
+            // 保留正常图片的读取方式：只读取所需像素，允许流末尾存在额外数据。
+            try (InflaterInputStream zlib = createZlibStream(compressedBytes, wzImage.getReader().getWzMutableKey())) {
+                byte[] bytes = zlib.readNBytes(fullSize);
+                if (bytes.length != fullSize) throw new EOFException("图片像素数据不足: " + getPath());
+                return new DecodedPixels(bytes, 1);
+            } catch (IOException e) {
+                throw new RuntimeException("图片解压失败: " + getPath(), e);
+            }
         }
+        int actualScale = scale >= 0 && scale < 31 ? getActualScale() : 0;
+        boolean supportedScale = actualScale == 1
+                || (actualScale > 1 && (format == WzPngFormat.ARGB4444 || format == WzPngFormat.RGB565)
+                && width % actualScale == 0 && height % actualScale == 0);
+        int scaledSize = supportedScale
+                ? ImgTool.getRawByteSize(format, actualScale, width, height) : -1;
+
+        // 多读一个字节，避免把长度不匹配的数据误判为 scale=0。
+        byte[] buffer = new byte[Math.addExact(fullSize, 1)];
+        int totalRead = 0;
+        try (InflaterInputStream zlib = createZlibStream(compressedBytes, wzImage.getReader().getWzMutableKey())) {
+            try {
+                int bytesRead;
+                while (totalRead < buffer.length
+                        && (bytesRead = zlib.read(buffer, totalRead, buffer.length - totalRead)) != -1) {
+                    totalRead += bytesRead;
+                }
+            } catch (EOFException e) {
+                // 部分旧图片缺少 zlib 尾部；仅在像素数据长度完整时允许读取。
+                if (totalRead != fullSize && totalRead != scaledSize) throw e;
+            }
+        } catch (IOException e) {
+            throw new RuntimeException("图片解压失败: " + getPath(), e);
+        }
+
+        if (supportedScale && totalRead == scaledSize) {
+            return new DecodedPixels(Arrays.copyOf(buffer, totalRead), actualScale);
+        }
+        if (scale != 0 && totalRead == fullSize) {
+            log.warn("图片 scale={} 与像素数据不符，按 scale=0 解码: {}", scale, getPath());
+            return new DecodedPixels(Arrays.copyOf(buffer, totalRead), 1);
+        }
+        throw new IllegalArgumentException("图片像素数据长度不匹配: " + getPath()
+                + "，实际=" + totalRead + "，原 scale 预期=" + scaledSize + "，scale=0 预期=" + fullSize);
     }
 
     // Compress --------------------------------------------------------------------------------------------------------

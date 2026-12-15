@@ -1,6 +1,8 @@
 package orange.wz.gui.utils;
 
+import lombok.extern.slf4j.Slf4j;
 import orange.wz.gui.MainFrame;
+import orange.wz.provider.WzFolder;
 import orange.wz.provider.WzDirectory;
 import orange.wz.provider.WzImage;
 import orange.wz.provider.WzImageProperty;
@@ -9,32 +11,52 @@ import orange.wz.provider.properties.WzCanvasProperty;
 import orange.wz.provider.properties.WzPngFormat;
 
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
+@Slf4j
 public final class CanvasUtil {
-    public static void search(List<CanvasUtilData> result, List<? extends WzObject> wzObjects) {
-        for (WzObject wzObject : wzObjects) {
-            if (wzObject instanceof WzCanvasProperty canvas) {
-                result.add(new CanvasUtilData(
-                        canvas.getPath(),
-                        canvas.getPngImage(false),
-                        canvas.getWidth(),
-                        canvas.getHeight(),
-                        canvas.getFormat()
-                ));
-            } else if (wzObject instanceof WzImageProperty prop && prop.isListProperty()) {
-                search(result, prop.getChildren());
-            } else if (wzObject instanceof WzDirectory wzDir) {
-                if (wzDir.isWzFile() && !wzDir.getWzFile().parse()) {
-                    MainFrame.getInstance().setStatusTextWithErrLog(MainFrame.i18n.get("error.parse", wzDir.getName(), wzDir.getWzFile().getStatus().getMessage()));
-                    throw new RuntimeException();
+    public record ScanProgress(long visited, int found, String path) {}
+
+    public static void search(List<CanvasUtilData> result, List<? extends WzObject> objects) {
+        search(result, objects, progress -> {}, () -> false);
+    }
+
+    public static void search(List<CanvasUtilData> result, List<? extends WzObject> objects,
+                              Consumer<ScanProgress> progress, BooleanSupplier cancelled) {
+        long[] visited = new long[1];
+        search(result, objects, progress, cancelled, visited);
+        progress.accept(new ScanProgress(visited[0], result.size(), ""));
+    }
+
+    private static void search(List<CanvasUtilData> result, List<? extends WzObject> objects,
+                               Consumer<ScanProgress> progress, BooleanSupplier cancelled, long[] visited) {
+        for (WzObject object : objects) {
+            if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new CancellationException();
+            progress.accept(new ScanProgress(++visited[0], result.size(), object.getPath()));
+            try {
+                if (object instanceof WzCanvasProperty canvas) {
+                    result.add(new CanvasUtilData(canvas));
+                } else if (object instanceof WzImageProperty prop && prop.isListProperty()) {
+                    search(result, prop.getChildren(), progress, cancelled, visited);
+                } else if (object instanceof WzFolder folder) {
+                    search(result, folder.getChildren(), progress, cancelled, visited);
+                } else if (object instanceof WzDirectory directory) {
+                    if (directory.isWzFile() && !directory.getWzFile().parse()) {
+                        throw new IllegalStateException(directory.getWzFile().getStatus().getMessage());
+                    }
+                    search(result, directory.getChildren(), progress, cancelled, visited);
+                } else if (object instanceof WzImage image) {
+                    synchronized (image.getReader() == null ? image : image.getReader()) {
+                        if (!image.parse()) throw new IllegalStateException(image.getStatus().getMessage());
+                        search(result, image.getChildren(), progress, cancelled, visited);
+                    }
                 }
-                search(result, wzDir.getChildren());
-            } else if (wzObject instanceof WzImage wzImg) {
-                if (!wzImg.parse()) {
-                    MainFrame.getInstance().setStatusTextWithErrLog(MainFrame.i18n.get("error.parse", wzImg.getName(), wzImg.getStatus().getMessage()));
-                    throw new RuntimeException();
-                }
-                search(result, wzImg.getChildren());
+            } catch (CancellationException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                log.warn("图片嗅探跳过无法读取的节点: {}", object.getPath(), e);
             }
         }
     }
