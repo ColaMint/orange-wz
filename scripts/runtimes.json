@@ -1,0 +1,12 @@
+{
+  "windows-x64": {
+    "version": "jdk-21.0.13.1+2",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip",
+    "sha256": "e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd3d9671d7fffc6c1"
+  },
+  "macos-aarch64": {
+    "version": "jdk-21.0.13.1+2",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+    "sha256": "848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260"
+  }
+}

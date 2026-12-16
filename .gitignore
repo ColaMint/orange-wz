@@ -41,3 +41,6 @@ config.ini
 libcrypto-3-x64.dll
 
 .DS_Store
+
+# Python packaging tools
+__pycache__/
