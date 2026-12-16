@@ -150,16 +150,17 @@ public final class CanvasWall extends JFrame {
         cellSize.setPreferredSize(new Dimension(140, cellSize.getPreferredSize().height));
         JLabel cellSizeLabel = new JLabel(MainFrame.i18n.get("sniffer.cell_size"));
         cellSizeLabel.setLabelFor(cellSize);
-        JLabel cellSizeValue = new JLabel(gridPanel.getCellSize() + " px", SwingConstants.RIGHT);
-        cellSizeValue.setPreferredSize(new Dimension(60, cellSizeValue.getPreferredSize().height));
+        JLabel cellSizeValue = new JLabel(gridPanel.getCellSize() + " px", SwingConstants.LEFT);
+        cellSizeValue.setPreferredSize(new Dimension(48, cellSizeValue.getPreferredSize().height));
         cellSize.addChangeListener(e -> {
             gridPanel.setCellSize(cellSize.getValue());
             cellSizeValue.setText(cellSize.getValue() + " px");
         });
-        JPanel sizeControls = new JPanel(new BorderLayout(8, 0));
-        sizeControls.add(cellSizeLabel, BorderLayout.WEST);
-        sizeControls.add(cellSize, BorderLayout.CENTER);
-        sizeControls.add(cellSizeValue, BorderLayout.EAST);
+        JPanel sizeControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 2, 0));
+        sizeControls.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 12));
+        sizeControls.add(cellSizeLabel);
+        sizeControls.add(cellSize);
+        sizeControls.add(cellSizeValue);
         topPanel.add(sizeControls, 0);
         mainPanel.add(gridPanel, BorderLayout.CENTER);
         pack();

@@ -14,6 +14,11 @@ import java.awt.image.BufferedImage;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CancellationException;
 
 @Slf4j
 public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
@@ -32,7 +37,14 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
     // Accessed only on the EDT; failures are cached as null to avoid retry loops.
     private final Map<Integer, BufferedImage> thumbnails = new LinkedHashMap<>(CACHE_LIMIT, .75f, true);
     private long cachedPixels;
-    private SwingWorker<BufferedImage, Void> loader;
+    private static final int LOADER_COUNT = Math.max(2, Math.min(16, Runtime.getRuntime().availableProcessors()));
+    private final Map<Integer, ThumbnailTask> loaders = new LinkedHashMap<>();
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(LOADER_COUNT, LOADER_COUNT,
+            0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(), runnable -> {
+                Thread thread = new Thread(runnable, "wz-thumbnail");
+                thread.setDaemon(true);
+                return thread;
+            });
     private boolean closed;
     private Integer selectedIndex;
     private PreviewBackground previewBackground = PreviewBackground.CHECKERBOARD;
@@ -103,7 +115,7 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
             if (thumbnails.containsKey(i)) cell.setThumbnail(thumbnails.get(i));
         }
         panel.repaint();
-        loadNextThumbnail();
+        loadThumbnails();
     }
 
     private DefaultMutableTreeNode sourceNode(CanvasUtilData image) {
@@ -147,43 +159,78 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
         firePropertyChange("selectedPath", oldPath, data.get(index).getPath());
     }
 
-    private void loadNextThumbnail() {
-        if (closed || loader != null) return;
-        // Only one decode in flight; scrolling never queues work for offscreen images.
-        Integer index = cells.keySet().stream().filter(key -> !cells.get(key).isThumbnailLoaded()).findFirst().orElse(null);
-        if (index == null) return;
-        loader = new SwingWorker<>() {
-            @Override
-            protected BufferedImage doInBackground() {
-                BufferedImage image = data.get(index).getImage();
-                if (image == null) throw new IllegalStateException("图片没有像素数据");
-                double scale = Math.min(1.0, Math.min((MAX_CELL_SIZE - 4.0) / image.getWidth(), (MAX_CELL_SIZE - 4.0) / image.getHeight()));
-                BufferedImage thumbnail = new BufferedImage(Math.max(1, (int) (image.getWidth() * scale)),
-                        Math.max(1, (int) (image.getHeight() * scale)), BufferedImage.TYPE_INT_ARGB);
-                Graphics2D graphics = thumbnail.createGraphics();
-                try {
-                    graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                    graphics.drawImage(image, 0, 0, thumbnail.getWidth(), thumbnail.getHeight(), null);
-                } finally {
-                    graphics.dispose();
-                }
-                return thumbnail;
+    private void loadThumbnails() {
+        if (closed) return;
+        // Discard stale requests before scheduling anything for the new viewport.
+        var pending = loaders.entrySet().iterator();
+        while (pending.hasNext()) {
+            var entry = pending.next();
+            if (!cells.containsKey(entry.getKey())) {
+                ThumbnailTask task = entry.getValue();
+                pending.remove();
+                task.cancel(true);
+                executor.remove(task);
             }
+        }
+        Rectangle visible = getViewport().getViewRect();
+        // Visible rows come first; the one-row buffers are only loaded with spare capacity.
+        for (boolean onscreen : new boolean[]{true, false}) {
+            for (var entry : cells.entrySet()) {
+                if (loaders.size() >= LOADER_COUNT) return;
+                int index = entry.getKey();
+                ImageCellPanel cell = entry.getValue();
+                if (cell.getBounds().intersects(visible) != onscreen || cell.isThumbnailLoaded()
+                        || loaders.containsKey(index)) continue;
+                ThumbnailTask task = new ThumbnailTask(index);
+                loaders.put(index, task);
+                executor.execute(task);
+            }
+        }
+    }
 
-            @Override
-            protected void done() {
-                loader = null;
-                if (closed || isCancelled()) return;
-                BufferedImage thumbnail = null;
-                try { thumbnail = get(); }
-                catch (Exception e) { log.warn("缩略图加载失败: {}", data.get(index).getPath(), e); }
-                cacheThumbnail(index, thumbnail);
-                ImageCellPanel cell = cells.get(index);
-                if (cell != null) cell.setThumbnail(thumbnail);
-                loadNextThumbnail();
-            }
-        };
-        loader.execute();
+    private BufferedImage createThumbnail(int index) {
+        BufferedImage image = data.get(index).getImage();
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+        if (image == null) throw new IllegalStateException("图片没有像素数据");
+        double scale = Math.min(1.0, Math.min((MAX_CELL_SIZE - 4.0) / image.getWidth(),
+                (MAX_CELL_SIZE - 4.0) / image.getHeight()));
+        BufferedImage thumbnail = new BufferedImage(Math.max(1, (int) (image.getWidth() * scale)),
+                Math.max(1, (int) (image.getHeight() * scale)), BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = thumbnail.createGraphics();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            graphics.drawImage(image, 0, 0, thumbnail.getWidth(), thumbnail.getHeight(), null);
+        } finally {
+            graphics.dispose();
+        }
+        return thumbnail;
+    }
+
+    private final class ThumbnailTask extends FutureTask<BufferedImage> {
+        private final int index;
+
+        ThumbnailTask(int index) {
+            super(() -> createThumbnail(index));
+            this.index = index;
+        }
+
+        @Override
+        protected void done() {
+            // Post immediately: SwingWorker.done() batches callbacks with a ~33 ms delay.
+            SwingUtilities.invokeLater(() -> {
+                if (closed || loaders.get(index) != this) return;
+                loaders.remove(index);
+                if (!isCancelled()) {
+                    BufferedImage thumbnail = null;
+                    try { thumbnail = get(); }
+                    catch (Exception e) { log.warn("缩略图加载失败: {}", data.get(index).getPath(), e); }
+                    cacheThumbnail(index, thumbnail);
+                    ImageCellPanel cell = cells.get(index);
+                    if (cell != null) cell.setThumbnail(thumbnail);
+                }
+                loadThumbnails();
+            });
+        }
     }
 
     private void cacheThumbnail(int index, BufferedImage image) {
@@ -203,7 +250,9 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
-        if (loader != null) loader.cancel(true);
+        loaders.values().forEach(task -> task.cancel(true));
+        loaders.clear();
+        executor.shutdownNow();
         thumbnails.clear();
         cachedPixels = 0;
         cells.clear();

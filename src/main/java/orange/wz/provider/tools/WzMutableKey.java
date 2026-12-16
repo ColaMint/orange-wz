@@ -8,7 +8,7 @@ public final class WzMutableKey {
     private final byte[] iv;
     private final byte[] userKey;
     private final byte[] aesUserKey;
-    private byte[] keys;
+    private volatile byte[] keys;
 
     private static final int batchSize = 4096;
 
@@ -20,6 +20,8 @@ public final class WzMutableKey {
 
     public byte get(int index) {
         try {
+            byte[] current = keys;
+            if (current != null && index < current.length) return current[index];
             ensureKeySize(index + 1);
             return keys[index];
         } catch (Exception e) {
@@ -28,7 +30,7 @@ public final class WzMutableKey {
 
     }
 
-    private void ensureKeySize(int size) throws Exception {
+    private synchronized void ensureKeySize(int size) throws Exception {
         if (keys != null && keys.length >= size) {
             return;
         }
@@ -47,8 +49,7 @@ public final class WzMutableKey {
             startIndex = keys.length;
         }
 
-        keys = newKeys;
-
+        // Publish the expanded key only after all AES blocks have been generated.
         Cipher cipher = Cipher.getInstance("AES/ECB/NoPadding");
         SecretKeySpec keySpec = new SecretKeySpec(aesUserKey, "AES");
         cipher.init(Cipher.ENCRYPT_MODE, keySpec);

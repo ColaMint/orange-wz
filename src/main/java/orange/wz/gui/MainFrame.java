@@ -501,8 +501,21 @@ public class MainFrame extends JFrame {
 
                     final Gson gson = new Gson();
                     JsonObject json = gson.fromJson(response, JsonObject.class);
+                    if (json == null || !json.has("data") || !json.get("data").isJsonObject()) {
+                        log.warn("检查更新失败：接口响应缺少 data 对象");
+                        return null;
+                    }
                     JsonObject data = json.getAsJsonObject("data");
+                    if (!data.has("attributes") || !data.get("attributes").isJsonObject()) {
+                        log.warn("检查更新失败：接口响应缺少 attributes 对象");
+                        return null;
+                    }
                     JsonObject attributes = data.getAsJsonObject("attributes");
+                    if (!attributes.has("code") || !attributes.get("code").isJsonPrimitive()
+                            || !attributes.has("message") || !attributes.get("message").isJsonPrimitive()) {
+                        log.warn("检查更新失败：接口响应缺少有效的 code 或 message");
+                        return null;
+                    }
 
                     int code = attributes.get("code").getAsInt();
                     String message = attributes.get("message").getAsString();
@@ -515,8 +528,10 @@ public class MainFrame extends JFrame {
 
                 } catch (ConnectException ignored) {
                     // ignore
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 } catch (Exception e) {
-                    log.error(e.getMessage(), e);
+                    log.warn("检查更新失败：{}", e.toString());
                 }
                 return null;
             }
@@ -525,7 +540,7 @@ public class MainFrame extends JFrame {
 
     private String requestByCurl(String urlStr) throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder(
-                "curl", "-s", "-L",
+                "curl", "-sS", "-f", "-L", "--connect-timeout", "5", "--max-time", "10",
                 "-H", "User-Agent: OrzRepacker/1.0",
                 urlStr
         );

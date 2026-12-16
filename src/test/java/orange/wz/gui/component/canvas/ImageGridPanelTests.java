@@ -33,6 +33,46 @@ class ImageGridPanelTests {
     }
 
     @Test
+    void multipleThumbnailsDecodeConcurrentlyWithoutBlockingTheEdt() throws Exception {
+        CountDownLatch started = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        WzImage image = new WzImage("test.img", null, new BinaryReader(new byte[0]));
+        WzCanvasProperty canvas = new WzCanvasProperty("frame", image, image) {
+            @Override
+            public WzPngProperty snapshotPng() {
+                assertTrue(SwingUtilities.isEventDispatchThread());
+                return new WzPngProperty("snapshot", image, image) {
+                    @Override
+                    public BufferedImage getImage(boolean saveInMem) {
+                        assertFalse(SwingUtilities.isEventDispatchThread());
+                        started.countDown();
+                        try { release.await(); }
+                        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                        return new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+                    }
+                };
+            }
+        };
+        canvas.initPngProperty("frame", canvas, image);
+        AtomicReference<ImageGridPanel> grid = new AtomicReference<>();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                ImageGridPanel panel = new ImageGridPanel(Collections.nCopies(100, new CanvasUtilData(canvas)), null, null);
+                panel.setCellSize(80);
+                panel.setSize(810, 600);
+                panel.doLayout();
+                panel.getViewport().doLayout();
+                grid.set(panel);
+            });
+            assertTrue(started.await(5, TimeUnit.SECONDS), "A blocked image must not stall every other thumbnail");
+            SwingUtilities.invokeAndWait(() -> assertTrue(grid.get().getViewport().getView().isVisible()));
+        } finally {
+            release.countDown();
+            SwingUtilities.invokeAndWait(() -> { if (grid.get() != null) grid.get().close(); });
+        }
+    }
+
+    @Test
     void hundredThousandResultsOnlyCreateViewportCellsAndDecodeOffEdt() throws Exception {
         CountDownLatch decoding = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
