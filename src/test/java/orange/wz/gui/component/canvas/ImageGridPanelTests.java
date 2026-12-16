@@ -71,6 +71,13 @@ class ImageGridPanelTests {
                 grid.get().getViewport().setViewPosition(new Point(0, view.getHeight() - 600));
                 assertTrue(view.getComponentCount() < 50);
                 assertTrue(view.getComponent(0).getY() > 1_000_000, "Must render the distant rows after scrolling");
+                grid.get().setCellSize(360);
+                assertTrue(view.getComponentCount() > 0 && view.getComponentCount() < 20);
+                for (Component cell : view.getComponents()) assertEquals(new Dimension(360, 360), cell.getSize());
+                grid.get().setCellSize(80);
+                assertTrue(view.getComponentCount() > 0 && view.getComponentCount() < 150);
+                for (Component cell : view.getComponents()) assertEquals(new Dimension(80, 80), cell.getSize());
+                assertTrue(grid.get().getViewport().getViewPosition().y > 0, "Changing size must preserve the browsing position");
             });
         } finally {
             release.countDown();

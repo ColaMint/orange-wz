@@ -28,8 +28,7 @@ public final class ImageCellPanel extends JPanel {
     private boolean isSelected;
     private BufferedImage thumbnail;
     private boolean loaded;
-    private boolean enlargeImages = true;
-    private PreviewBackground previewBackground = PreviewBackground.BLACK;
+    private PreviewBackground previewBackground = PreviewBackground.CHECKERBOARD;
     private Runnable selectionAction = () -> {};
 
 
@@ -170,11 +169,6 @@ public final class ImageCellPanel extends JPanel {
         repaint();
     }
 
-    public void setEnlargeImages(boolean enlarge) {
-        enlargeImages = enlarge;
-        repaint();
-    }
-
     public boolean isThumbnailLoaded() { return loaded; }
 
     public void setThumbnail(BufferedImage image) {
@@ -199,7 +193,7 @@ public final class ImageCellPanel extends JPanel {
         BufferedImage image = thumbnail;
         if (image == null) {
             g.setColor(previewBackground.textColor());
-            g.drawString(MainFrame.i18n.get(loaded ? "sniffer.thumbnail_failed" : "sniffer.loading"), 15, 90);
+            g.drawString(MainFrame.i18n.get(loaded ? "sniffer.thumbnail_failed" : "sniffer.loading"), 8, getHeight() / 2);
             return;
         }
 
@@ -223,7 +217,7 @@ public final class ImageCellPanel extends JPanel {
                 Math.max(1, panelH - 4) / (double) imgH
         );
 
-        double scale = enlargeImages ? fitScale : Math.min(1.0, fitScale);
+        double scale = fitScale;
 
         int drawW = Math.max(1, (int) (imgW * scale));
         int drawH = Math.max(1, (int) (imgH * scale));

@@ -329,6 +329,7 @@ public final class EditPane extends JSplitPane {
             }
         });
 
+        new TreeDragSelection(tree);
         addKeyEvent();
 
         return new JScrollPane(tree);
@@ -2764,10 +2765,19 @@ public final class EditPane extends JSplitPane {
     // 图片嗅探 ----------------------------------------------------------------------------------------------------------
     public void imageFinder() {
         TreePath[] selectedPaths = tree.getSelectionPaths();
-        if (TreePathUtil.isNullOrMultiple(selectedPaths)) return;
+        if (selectedPaths == null || selectedPaths.length == 0) return;
 
+        List<WzObject> roots = new ArrayList<>();
+        Map<WzObject, DefaultMutableTreeNode> sourceNodes = new java.util.IdentityHashMap<>();
+        for (TreePath path : selectedPaths) {
+            DefaultMutableTreeNode selected = (DefaultMutableTreeNode) path.getLastPathComponent();
+            WzObject object = (WzObject) selected.getUserObject();
+            roots.add(object);
+            sourceNodes.put(object, selected);
+        }
         DefaultMutableTreeNode node = (DefaultMutableTreeNode) selectedPaths[0].getLastPathComponent();
-        WzObject wzObject = (WzObject) node.getUserObject();
+        String title = roots.size() == 1 ? roots.getFirst().getPath()
+                : MainFrame.i18n.get("sniffer.selection", roots.size());
         JDialog dialog = new JDialog(MainFrame.getInstance(), MainFrame.i18n.get("canvas_wall"), true);
         JLabel status = new JLabel(MainFrame.i18n.get("sniffer.scanning"));
         JProgressBar progress = new JProgressBar();
@@ -2789,7 +2799,7 @@ public final class EditPane extends JSplitPane {
             @Override
             protected List<CanvasUtilData> doInBackground() {
                 List<CanvasUtilData> data = new ArrayList<>();
-                CanvasUtil.search(data, List.of(wzObject), value -> {
+                CanvasUtil.search(data, roots, value -> {
                     long now = System.nanoTime();
                     if (now - lastUpdate >= 100_000_000L) {
                         lastUpdate = now;
@@ -2808,19 +2818,28 @@ public final class EditPane extends JSplitPane {
 
             @Override
             protected void done() {
-                dialog.dispose();
-                if (isCancelled()) return;
+                if (isCancelled()) {
+                    dialog.dispose();
+                    return;
+                }
                 try {
                     List<CanvasUtilData> data = get();
                     if (data.isEmpty()) {
-                        JMessageUtil.info(MainFrame.i18n.get("test.temp0125"));
+                        progress.setIndeterminate(false);
+                        status.setText(MainFrame.i18n.get("sniffer.no_images"));
+                        JOptionPane.showMessageDialog(dialog, MainFrame.i18n.get("sniffer.no_images"),
+                                MainFrame.i18n.get("canvas_wall"), JOptionPane.INFORMATION_MESSAGE);
                         return;
                     }
-                    CanvasWall wall = new CanvasWall(data, wzObject.getPath(), node, EditPane.this);
+                    dialog.dispose();
+                    CanvasWall wall = new CanvasWall(data, title, node, EditPane.this, sourceNodes);
                     wall.setVisible(true);
                 } catch (Exception e) {
                     log.error("图片嗅探失败", e);
-                    JMessageUtil.error(MainFrame.i18n.get("sniffer.failed"));
+                    JOptionPane.showMessageDialog(dialog.isDisplayable() ? dialog : EditPane.this,
+                            MainFrame.i18n.get("sniffer.failed"), MainFrame.i18n.get("error"), JOptionPane.ERROR_MESSAGE);
+                } finally {
+                    dialog.dispose();
                 }
             }
         };

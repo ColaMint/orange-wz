@@ -6,6 +6,7 @@ import orange.wz.gui.component.FileDialog;
 import orange.wz.gui.component.panel.EditPane;
 import orange.wz.gui.utils.CanvasUtilData;
 import orange.wz.gui.utils.JMessageUtil;
+import orange.wz.provider.WzObject;
 
 import javax.imageio.ImageIO;
 import javax.swing.*;
@@ -16,12 +17,14 @@ import java.awt.event.KeyEvent;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 @Slf4j
 public final class CanvasWall extends JFrame {
     private SwingWorker<Integer, Void> exportWorker;
 
-    public CanvasWall(List<CanvasUtilData> data, String title, DefaultMutableTreeNode node, EditPane editPane) {
+    public CanvasWall(List<CanvasUtilData> data, String title, DefaultMutableTreeNode node, EditPane editPane,
+                      Map<WzObject, DefaultMutableTreeNode> sourceNodes) {
         super(MainFrame.i18n.get("canvas_wall") + " " + title);
         setIconImage(MainFrame.getInstance().getIconImage()); // 继承主窗口 icon
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
@@ -131,7 +134,7 @@ public final class CanvasWall extends JFrame {
         });
 
         // --- 2. 图片网格面板 ---
-        ImageGridPanel gridPanel = new ImageGridPanel(data, node, editPane);
+        ImageGridPanel gridPanel = new ImageGridPanel(data, node, editPane, sourceNodes);
         gridPanel.addPropertyChangeListener("selectedPath", event -> {
             String path = (String) event.getNewValue();
             selectedPath.setText(path);
@@ -143,9 +146,21 @@ public final class CanvasWall extends JFrame {
         background.addActionListener(e -> gridPanel.setPreviewBackground((PreviewBackground) background.getSelectedItem()));
         topPanel.add(new JLabel(MainFrame.i18n.get("sniffer.background")));
         topPanel.add(background);
-        JCheckBox enlarge = new JCheckBox(MainFrame.i18n.get("sniffer.enlarge"), true);
-        enlarge.addActionListener(e -> gridPanel.setEnlargeImages(enlarge.isSelected()));
-        topPanel.add(enlarge);
+        JSlider cellSize = new JSlider(ImageGridPanel.MIN_CELL_SIZE, ImageGridPanel.MAX_CELL_SIZE, gridPanel.getCellSize());
+        cellSize.setPreferredSize(new Dimension(140, cellSize.getPreferredSize().height));
+        JLabel cellSizeLabel = new JLabel(MainFrame.i18n.get("sniffer.cell_size"));
+        cellSizeLabel.setLabelFor(cellSize);
+        JLabel cellSizeValue = new JLabel(gridPanel.getCellSize() + " px", SwingConstants.RIGHT);
+        cellSizeValue.setPreferredSize(new Dimension(60, cellSizeValue.getPreferredSize().height));
+        cellSize.addChangeListener(e -> {
+            gridPanel.setCellSize(cellSize.getValue());
+            cellSizeValue.setText(cellSize.getValue() + " px");
+        });
+        JPanel sizeControls = new JPanel(new BorderLayout(8, 0));
+        sizeControls.add(cellSizeLabel, BorderLayout.WEST);
+        sizeControls.add(cellSize, BorderLayout.CENTER);
+        sizeControls.add(cellSizeValue, BorderLayout.EAST);
+        topPanel.add(sizeControls, 0);
         mainPanel.add(gridPanel, BorderLayout.CENTER);
         pack();
         // 使用实际窗口装饰和滚动条宽度，使初始视口恰好容纳四列。

@@ -11,7 +11,7 @@ public final class PreviewImagePanel extends JPanel {
     private final BufferedImage image;
 
     private double scale = 1.0;
-    private PreviewBackground previewBackground = PreviewBackground.BLACK;
+    private PreviewBackground previewBackground = PreviewBackground.CHECKERBOARD;
 
     private static final double SCALE_STEP = 1.1;
     private static final double MIN_SCALE = 0.1;

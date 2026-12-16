@@ -3,6 +3,7 @@ package orange.wz.gui.component.canvas;
 import lombok.extern.slf4j.Slf4j;
 import orange.wz.gui.component.panel.EditPane;
 import orange.wz.gui.utils.CanvasUtilData;
+import orange.wz.provider.WzObject;
 
 import javax.swing.*;
 import javax.swing.tree.DefaultMutableTreeNode;
@@ -16,28 +17,34 @@ import java.util.Map;
 
 @Slf4j
 public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
-    private static final int CELL_SIZE = 180;
+    public static final int MIN_CELL_SIZE = 80;
+    public static final int MAX_CELL_SIZE = 360;
+    private static final int DEFAULT_CELL_SIZE = 180;
     private static final int GAP = 10;
     private static final int CACHE_LIMIT = 256;
+    private static final long CACHE_PIXEL_LIMIT = 8L * 1024 * 1024; // 32 MiB of ARGB pixels
     private final JPanel panel = new JPanel(null);
     private final List<CanvasUtilData> data;
     private final DefaultMutableTreeNode node;
     private final EditPane editPane;
+    private final Map<WzObject, DefaultMutableTreeNode> sourceNodes;
     private final Map<Integer, ImageCellPanel> cells = new LinkedHashMap<>();
     // Accessed only on the EDT; failures are cached as null to avoid retry loops.
-    private final Map<Integer, BufferedImage> thumbnails = new LinkedHashMap<>(CACHE_LIMIT, .75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<Integer, BufferedImage> entry) {
-            return size() > CACHE_LIMIT;
-        }
-    };
+    private final Map<Integer, BufferedImage> thumbnails = new LinkedHashMap<>(CACHE_LIMIT, .75f, true);
+    private long cachedPixels;
     private SwingWorker<BufferedImage, Void> loader;
     private boolean closed;
     private Integer selectedIndex;
-    private PreviewBackground previewBackground = PreviewBackground.BLACK;
-    private boolean enlargeImages = true;
+    private PreviewBackground previewBackground = PreviewBackground.CHECKERBOARD;
+    private int cellSize = DEFAULT_CELL_SIZE;
 
     public ImageGridPanel(List<CanvasUtilData> data, DefaultMutableTreeNode node, EditPane editPane) {
+        this(data, node, editPane, Map.of());
+    }
+
+    public ImageGridPanel(List<CanvasUtilData> data, DefaultMutableTreeNode node, EditPane editPane,
+                          Map<WzObject, DefaultMutableTreeNode> sourceNodes) {
+        this.sourceNodes = Map.copyOf(sourceNodes);
         this.data = data;
         this.node = node;
         this.editPane = editPane;
@@ -49,7 +56,7 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
         Insets border = getInsets();
         Insets viewportBorder = getViewportBorder() == null ? new Insets(0, 0, 0, 0)
                 : getViewportBorder().getBorderInsets(this);
-        int initialWidth = 4 * CELL_SIZE + 5 * GAP + border.left + border.right
+        int initialWidth = 4 * DEFAULT_CELL_SIZE + 5 * GAP + border.left + border.right
                 + viewportBorder.left + viewportBorder.right + getVerticalScrollBar().getPreferredSize().width;
         setPreferredSize(new Dimension(initialWidth, 400));
         getViewport().addChangeListener(e -> updateVisibleCells());
@@ -62,18 +69,18 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
 
     private void updateVisibleCells() {
         if (closed) return;
-        int width = Math.max(CELL_SIZE + GAP * 2, getViewport().getExtentSize().width);
-        int columns = Math.max(1, (width - GAP) / (CELL_SIZE + GAP));
+        int width = Math.max(cellSize + GAP * 2, getViewport().getExtentSize().width);
+        int columns = Math.max(1, (width - GAP) / (cellSize + GAP));
         int rows = (data.size() + columns - 1) / columns;
-        Dimension size = new Dimension(width, rows * (CELL_SIZE + GAP) + GAP);
+        Dimension size = new Dimension(width, rows * (cellSize + GAP) + GAP);
         if (!size.equals(panel.getPreferredSize())) {
             panel.setPreferredSize(size);
             panel.setSize(size);
             panel.revalidate();
         }
         Rectangle visible = getViewport().getViewRect();
-        int firstRow = Math.max(0, visible.y / (CELL_SIZE + GAP) - 1);
-        int lastRow = Math.min(rows, (visible.y + visible.height) / (CELL_SIZE + GAP) + 2);
+        int firstRow = Math.max(0, visible.y / (cellSize + GAP) - 1);
+        int lastRow = Math.min(rows, (visible.y + visible.height) / (cellSize + GAP) + 2);
         int first = Math.min(data.size(), firstRow * columns);
         int end = Math.min(data.size(), lastRow * columns);
         cells.entrySet().removeIf(entry -> {
@@ -84,20 +91,27 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
         for (int i = first; i < end; i++) {
             int index = i;
             ImageCellPanel cell = cells.computeIfAbsent(index, key -> {
-                ImageCellPanel created = new ImageCellPanel(data.get(key), node, editPane, this);
+                ImageCellPanel created = new ImageCellPanel(data.get(key), sourceNode(data.get(key)), editPane, this);
                 created.setPreviewBackground(previewBackground);
-                created.setEnlargeImages(enlargeImages);
                 created.setSelectionAction(() -> select(index));
                 panel.add(created);
                 return created;
             });
             cell.setSelected(Integer.valueOf(i).equals(selectedIndex));
-            cell.setBounds(GAP + (i % columns) * (CELL_SIZE + GAP),
-                    GAP + (i / columns) * (CELL_SIZE + GAP), CELL_SIZE, CELL_SIZE);
+            cell.setBounds(GAP + (i % columns) * (cellSize + GAP),
+                    GAP + (i / columns) * (cellSize + GAP), cellSize, cellSize);
             if (thumbnails.containsKey(i)) cell.setThumbnail(thumbnails.get(i));
         }
         panel.repaint();
         loadNextThumbnail();
+    }
+
+    private DefaultMutableTreeNode sourceNode(CanvasUtilData image) {
+        for (WzObject source = image.getSource(); source != null; source = source.getParent()) {
+            DefaultMutableTreeNode selected = sourceNodes.get(source);
+            if (selected != null) return selected;
+        }
+        return node;
     }
 
     public PreviewBackground getPreviewBackground() { return previewBackground; }
@@ -107,9 +121,23 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
         cells.values().forEach(cell -> cell.setPreviewBackground(background));
     }
 
-    public void setEnlargeImages(boolean enlarge) {
-        enlargeImages = enlarge;
-        cells.values().forEach(cell -> cell.setEnlargeImages(enlarge));
+    public int getCellSize() { return cellSize; }
+
+    public void setCellSize(int size) {
+        int newSize = Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, size));
+        if (newSize == cellSize || closed) return;
+        Rectangle visible = getViewport().getViewRect();
+        int width = Math.max(cellSize + GAP * 2, getViewport().getExtentSize().width);
+        int oldColumns = Math.max(1, (width - GAP) / (cellSize + GAP));
+        int firstIndex = (visible.y / (cellSize + GAP)) * oldColumns;
+        double rowOffset = (visible.y % (cellSize + GAP)) / (double) (cellSize + GAP);
+        cellSize = newSize;
+        updateVisibleCells();
+        int columns = Math.max(1, (width - GAP) / (cellSize + GAP));
+        int y = (int) ((firstIndex / columns + rowOffset) * (cellSize + GAP));
+        y = Math.max(0, Math.min(y, panel.getHeight() - visible.height));
+        getViewport().setViewPosition(new Point(0, y));
+        updateVisibleCells();
     }
 
     private void select(int index) {
@@ -129,7 +157,7 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
             protected BufferedImage doInBackground() {
                 BufferedImage image = data.get(index).getImage();
                 if (image == null) throw new IllegalStateException("图片没有像素数据");
-                double scale = Math.min(1.0, Math.min(176.0 / image.getWidth(), 176.0 / image.getHeight()));
+                double scale = Math.min(1.0, Math.min((MAX_CELL_SIZE - 4.0) / image.getWidth(), (MAX_CELL_SIZE - 4.0) / image.getHeight()));
                 BufferedImage thumbnail = new BufferedImage(Math.max(1, (int) (image.getWidth() * scale)),
                         Math.max(1, (int) (image.getHeight() * scale)), BufferedImage.TYPE_INT_ARGB);
                 Graphics2D graphics = thumbnail.createGraphics();
@@ -149,7 +177,7 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
                 BufferedImage thumbnail = null;
                 try { thumbnail = get(); }
                 catch (Exception e) { log.warn("缩略图加载失败: {}", data.get(index).getPath(), e); }
-                thumbnails.put(index, thumbnail);
+                cacheThumbnail(index, thumbnail);
                 ImageCellPanel cell = cells.get(index);
                 if (cell != null) cell.setThumbnail(thumbnail);
                 loadNextThumbnail();
@@ -158,11 +186,26 @@ public final class ImageGridPanel extends JScrollPane implements AutoCloseable {
         loader.execute();
     }
 
+    private void cacheThumbnail(int index, BufferedImage image) {
+        BufferedImage old = thumbnails.put(index, image);
+        cachedPixels += pixels(image) - pixels(old);
+        var entries = thumbnails.entrySet().iterator();
+        while (entries.hasNext() && (thumbnails.size() > CACHE_LIMIT || cachedPixels > CACHE_PIXEL_LIMIT)) {
+            cachedPixels -= pixels(entries.next().getValue());
+            entries.remove();
+        }
+    }
+
+    private static long pixels(BufferedImage image) {
+        return image == null ? 0 : (long) image.getWidth() * image.getHeight();
+    }
+
     @Override
     public void close() {
         closed = true;
         if (loader != null) loader.cancel(true);
         thumbnails.clear();
+        cachedPixels = 0;
         cells.clear();
         panel.removeAll();
     }
